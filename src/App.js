@@ -18,73 +18,43 @@ import {
   deleteContactNote,
 } from './lib/supabase';
 
-// ── Kit + Nurture notification integration ──────────────────────
-const KIT_API_KEY = process.env.REACT_APP_KIT_API_KEY;
-const KIT_TAG_ID = process.env.REACT_APP_KIT_TAG_ID;
+// ── Backend calls (Railway) ─────────────────────────────────────
+// Capture and the Nurture move (Kit tag + notification email) run on the backend, which
+// holds the Anthropic and Kit keys. No secret keys live in this browser code. Each call
+// carries the signed-in user's Supabase session token so the backend can check it.
 const API_URL = process.env.REACT_APP_API_URL;
 
-async function subscribeToKitNurture(contact) {
-  if (!contact?.email) {
-    console.warn('No email on contact — skipped Kit subscribe');
-    return;
-  }
-  if (!KIT_API_KEY || !KIT_TAG_ID) {
-    console.warn('Kit env vars not configured — skipped Kit subscribe');
-    return;
-  }
+async function authHeaders() {
   try {
-    // Step 1: Create-or-update the subscriber (Kit requires the subscriber
-    // to already exist before it can be tagged).
-    const upsertRes = await fetch('https://api.kit.com/v4/subscribers', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kit-Api-Key': KIT_API_KEY,
-      },
-      body: JSON.stringify({ email_address: contact.email, first_name: contact.full_name }),
-    });
-    if (!upsertRes.ok) {
-      const data = await upsertRes.json().catch(() => ({}));
-      console.error('Kit create-subscriber error:', data);
-      return;
-    }
-
-    // Step 2: Tag the now-existing subscriber.
-    const tagRes = await fetch(`https://api.kit.com/v4/tags/${KIT_TAG_ID}/subscribers`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kit-Api-Key': KIT_API_KEY,
-      },
-      body: JSON.stringify({ email_address: contact.email }),
-    });
-    if (!tagRes.ok) {
-      const data = await tagRes.json().catch(() => ({}));
-      console.error('Kit subscribe error:', data);
-    }
+    const { data } = await pipelineDb.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
   } catch (e) {
-    console.error('Kit subscribe error:', e);
+    return {};
   }
 }
 
 async function notifyNurtureMove(contact) {
   if (!API_URL) {
-    console.warn('REACT_APP_API_URL not configured — skipped notification email');
+    console.warn('REACT_APP_API_URL not configured — skipped Kit tag and notification email');
     return;
   }
   try {
-    await fetch(`${API_URL}/api/notify/nurture`, {
+    const res = await fetch(`${API_URL}/api/notify/nurture`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
       body: JSON.stringify({ contact }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      console.error('Nurture notification error:', res.status, data);
+    }
   } catch (e) {
     console.error('Nurture notification error:', e);
   }
 }
 
 function handleMoveToNurture(contact) {
-  subscribeToKitNurture(contact);
   notifyNurtureMove(contact);
 }
 
@@ -1061,88 +1031,35 @@ function CaptureModal({ onClose, onSaved, userId, showToast }) {
     img.src = objectUrl;
   };
 
+  // Sends the photo to the backend, which runs it through Claude with its own key.
   const extractContact = async (dataUrl) => {
     setExtracting(true);
-    const apiKey = process.env.REACT_APP_ANTHROPIC_API_KEY;
+    const blank = { full_name: '', email: '', phone: '', firm: '', city: '', management_co: 'Alpenglow Capital' };
 
-    if (!apiKey) {
-      showToast('API key not configured — please fill in manually');
-      setExtracted({ full_name: '', email: '', phone: '', firm: '', city: '', management_co: 'Alpenglow Capital' });
+    if (!API_URL) {
+      showToast('Capture is not configured — please fill in manually');
+      setExtracted(blank);
       setExtracting(false);
       return;
     }
 
     try {
       const base64 = dataUrl.split(',')[1];
-
-      const response = await fetch('https://api.anthropic.com/v1/messages', {
+      const response = await fetch(`${API_URL}/api/capture-contact`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true',
-        },
-        body: JSON.stringify({
-          model: 'claude-sonnet-4-6',
-          max_tokens: 512,
-          messages: [{
-            role: 'user',
-            content: [
-              {
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: 'image/jpeg',
-                  data: base64,
-                },
-              },
-              {
-                type: 'text',
-                text: `You are reviewing a business card or contact sheet.
-Extract contact information and return ONLY a valid JSON object with these exact keys (use empty string for any field not found):
-{
-  "full_name": "person full name",
-  "email": "email address",
-  "phone": "phone number",
-  "firm": "company or firm name",
-  "city": "city they are based in",
-  "management_co": "Alpenglow Capital",
-  "title": "job title or role"
-}
-Return ONLY the JSON object. No markdown, no explanation, no code fences.`,
-              },
-            ],
-          }],
-        }),
+        headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+        body: JSON.stringify({ base64 }),
       });
-
-      const data = await response.json();
-
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        console.error('Anthropic error:', JSON.stringify(data));
-        throw new Error(data?.error?.message || `Anthropic error ${response.status}`);
+        console.error('Capture error:', response.status, data);
+        throw new Error(data?.error || `Capture error ${response.status}`);
       }
-
-      const rawText = (data.content || [])
-        .map(b => b.text || '')
-        .join('')
-        .replace(/```json|```/g, '')
-        .trim();
-
-      let parsed = {};
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        console.error('JSON parse failed, raw text:', rawText);
-        parsed = { full_name: '', email: '', phone: '', firm: '', city: '', management_co: 'Alpenglow Capital' };
-      }
-
-      setExtracted(parsed);
+      setExtracted({ ...blank, ...data });
     } catch (e) {
       console.error('Extraction error:', e);
       showToast('Could not extract — please fill in manually');
-      setExtracted({ full_name: '', email: '', phone: '', firm: '', city: '', management_co: 'Alpenglow Capital' });
+      setExtracted(blank);
     } finally {
       setExtracting(false);
     }
