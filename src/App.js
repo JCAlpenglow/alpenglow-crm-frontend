@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import ImportModal from './components/ImportModal';
+import Subscriptions from './components/Subscriptions';
 import { LOGO_WHITE, LOGO_COLOR } from './brand';
 import {
   pipelineDb,
@@ -8,8 +9,6 @@ import {
   updateContact,
   deleteContact,
   moveStage,
-  requestPromotion,
-  approvePromotion,
   getCurrentProfile,
   signIn,
   signOut,
@@ -17,6 +16,7 @@ import {
   addContactNote,
   deleteContactNote,
 } from './lib/supabase';
+import { getSubscriptions, createSubscription } from './lib/subscriptionData';
 
 // ── Backend calls (Railway) ─────────────────────────────────────
 // Capture and the Nurture move (Kit tag + notification email) run on the backend, which
@@ -101,6 +101,12 @@ const ROWS_PER_PAGE = 50;    // list view, per stage group
 const COLLAPSE_KEY = 'ag-crm-collapsed';
 const VIEW_KEY = 'ag-crm-view';
 const DEFAULT_COLLAPSED = { nurture: true };
+
+// Sidebar pages
+const PAGES = [
+  { id: 'pipeline', lb: 'Pipeline', icon: 'ti-layout-kanban' },
+  { id: 'subscriptions', lb: 'Subscription process', icon: 'ti-checklist' },
+];
 
 const daysSince = (dateStr) => {
   if (!dateStr) return 999;
@@ -369,6 +375,8 @@ export default function App() {
   const [view, setView] = useState(() => readStored(VIEW_KEY, 'list'));
   const [collapsed, setCollapsed] = useState(() => readStored(COLLAPSE_KEY, DEFAULT_COLLAPSED));
   const [sort, setSort] = useState({ key: 'contact', dir: 'desc' });
+  const [page, setPage] = useState('pipeline');
+  const [openSubscription, setOpenSubscription] = useState(null);
 
   useEffect(() => { writeStored(VIEW_KEY, view); }, [view]);
   useEffect(() => { writeStored(COLLAPSE_KEY, collapsed); }, [collapsed]);
@@ -452,10 +460,6 @@ export default function App() {
   // One path for every stage change: drag-and-drop, the row's stage menu and the detail modal.
   const moveContact = async (contact, toStage) => {
     if (!contact || contact.stage === toStage) return false;
-    if (toStage === 'invested') {
-      setModal({ type: 'promote', contact });
-      return false;
-    }
     try {
       await moveStage(contact.id, contact.stage, toStage, user.id);
       setContacts(prev => prev.map(c => c.id === contact.id ? { ...c, stage: toStage } : c));
@@ -523,6 +527,32 @@ export default function App() {
     }
   };
 
+  // Starts a subscription record from a contact and opens it.
+  const handleStartSubscription = async (contact) => {
+    if (!contact) return;
+    try {
+      const earlier = (await getSubscriptions() || []).filter(x => x.contact_id === contact.id);
+      const open = earlier.find(x => x.status === 'open');
+      if (open && !window.confirm(`${contact.full_name} already has an open subscription. Start another one for a separate investment?`)) {
+        setOpenSubscription(open.id);
+      } else {
+        const created = await createSubscription({
+          contact_id: contact.id,
+          investor_name: contact.full_name,
+          subscription_type: earlier.some(x => x.status !== 'withdrawn') ? 'follow_on' : null,
+        });
+        setOpenSubscription(created.id);
+        showToast('Subscription started');
+      }
+      setModal(null);
+      setPage('subscriptions');
+      window.scrollTo(0, 0);
+    } catch (e) {
+      console.error(e);
+      showToast('Couldn’t start the subscription. Try again.');
+    }
+  };
+
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Remove ${name}?`)) return;
     try {
@@ -531,27 +561,6 @@ export default function App() {
       showToast('Contact removed');
     } catch (e) {
       showToast('Couldn’t remove contact. Try again.');
-    }
-  };
-
-  const handlePromotionRequest = async (contact, details) => {
-    try {
-      await requestPromotion(contact.id, user.id, details);
-      showToast('Promotion request submitted');
-      setModal(null);
-    } catch (e) {
-      showToast('Couldn’t submit request. Try again.');
-    }
-  };
-
-  const handlePromotionApprove = async (requestId, contactId) => {
-    try {
-      await approvePromotion(requestId, contactId, user.id, profile);
-      await loadContacts();
-      showToast('LP promoted to Investors database');
-      setModal(null);
-    } catch (e) {
-      showToast('Couldn’t approve promotion. Try again.');
     }
   };
 
@@ -706,6 +715,40 @@ export default function App() {
           </div>
         </header>
 
+        <div className="ag-shell">
+        <style>{`
+          .ag-shell { display: flex; flex: 1; align-items: stretch; }
+          .ag-side { width: 200px; flex-shrink: 0; background: #FFFFFF; border-right: 1px solid #DCDDE2; }
+          .ag-side-in { position: sticky; top: ${HDR_H}px; padding: 12px 0; display: flex; flex-direction: column; }
+          .ag-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+          @media (max-width: 800px) {
+            .ag-shell { flex-direction: column; }
+            .ag-side { width: auto; border-right: none; border-bottom: 1px solid #DCDDE2; }
+            .ag-side-in { position: static; flex-direction: row; padding: 0; }
+          }
+        `}</style>
+        <aside className="ag-side">
+          <nav className="ag-side-in" aria-label="Pages">
+            {PAGES.map(p => (
+              <button key={p.id} aria-current={page === p.id ? 'page' : undefined}
+                onClick={() => { setPage(p.id); setOpenSubscription(null); window.scrollTo(0, 0); }}
+                style={{ fontFamily: FONT, fontSize: 13, fontWeight: page === p.id ? 600 : 500, textAlign: 'left', padding: '11px 16px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 9, background: page === p.id ? C.midnight : 'transparent', color: page === p.id ? C.white : C.ink }}>
+                <i className={`ti ${p.icon}`} style={{ fontSize: 16 }} />{p.lb}
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <main className="ag-main">
+        {page === 'subscriptions' && (
+          <Subscriptions
+            openId={openSubscription}
+            onOpen={(id) => { setOpenSubscription(id); window.scrollTo(0, 0); }}
+            contacts={contacts}
+            onStart={handleStartSubscription}
+            showToast={showToast}
+          />
+        )}
+        {page === 'pipeline' && (<>
         <nav style={S.stats} aria-label="Pipeline stages">
           {STAGES.map(stage => (
             <button key={stage.id} className="ag-stat" style={S.stat} onClick={() => jumpToStage(stage.id)} title={`Go to ${stage.lb}`}>
@@ -947,6 +990,9 @@ export default function App() {
             })}
           </div>
         )}
+        </>)}
+        </main>
+        </div>
       </div>
 
       {modal?.type === 'import' && (
@@ -983,8 +1029,7 @@ export default function App() {
             const moved = await moveContact(contact, toStage);
             if (moved) setModal(null);
           }}
-          onPromotionRequest={handlePromotionRequest}
-          onPromotionApprove={handlePromotionApprove}
+          onStartSubscription={handleStartSubscription}
           showToast={showToast}
         />
       )}
@@ -1176,7 +1221,7 @@ function CaptureModal({ onClose, onSaved, userId, showToast }) {
 }
 
 // ── CONTACT MODAL ─────────────────────────────────────────────
-function ContactModal({ modal, profile, onClose, onSave, onDelete, onMoveStage, onPromotionRequest, onPromotionApprove, showToast }) {
+function ContactModal({ modal, profile, onClose, onSave, onDelete, onMoveStage, onStartSubscription, showToast }) {
   const [form, setForm] = useState({
     name: modal.contact?.full_name || '',
     email: modal.contact?.email || '',
@@ -1190,13 +1235,6 @@ function ContactModal({ modal, profile, onClose, onSave, onDelete, onMoveStage, 
     lastContact: modal.contact?.last_contact_date || new Date().toISOString().split('T')[0],
     notes: modal.contact?.notes || '',
   });
-  const [promoDetails, setPromoDetails] = useState({
-    share_class: 'A',
-    commitment_amount: '',
-    accreditation_status: 'accredited_investor',
-    notes: '',
-  });
-
   // Notes timeline state (used only when modal.type === 'detail')
   const [noteEntries, setNoteEntries] = useState([]);
   const [notesLoading, setNotesLoading] = useState(false);
@@ -1242,59 +1280,6 @@ function ContactModal({ modal, profile, onClose, onSave, onDelete, onMoveStage, 
   };
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
-  const setP = (k) => (e) => setPromoDetails(p => ({ ...p, [k]: e.target.value }));
-
-  if (modal.type === 'promote') {
-    return (
-      <div style={S.ovl} onClick={e => e.target === e.currentTarget && onClose()}>
-        <div style={{ ...S.modal, borderColor: '#DCDDE2' }}>
-          <div style={S.mHdr}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <i className="ti ti-lock" style={{ fontSize: 16, color: '#05081C' }} />
-              <span style={{ ...S.mTitle, color: '#05081C' }}>Promote to Invested</span>
-            </div>
-            <button style={S.ibtn} onClick={onClose}><i className="ti ti-x" /></button>
-          </div>
-          <div style={{ background: 'rgba(5,8,28,0.08)', border: '1px solid rgba(5,8,28,0.2)', borderRadius: 2, padding: '10px 12px', marginBottom: 16, fontSize: 11, color: 'rgba(5,8,28,0.8)', lineHeight: 1.5 }}>
-            You are about to promote <strong style={{ color: '#05081C' }}>{modal.contact.full_name}</strong> to Invested status. This will write their record to the secure LP Registry database. This action is logged and requires authorization.
-          </div>
-          <div style={S.fGrid}>
-            <div style={S.fGrp}>
-              <label style={S.fLbl}>Share class</label>
-              <select style={S.fInp} value={promoDetails.share_class} onChange={setP('share_class')}>
-                <option value="A">Class A</option>
-                <option value="P">Class P</option>
-              </select>
-            </div>
-            <div style={S.fGrp}>
-              <label style={S.fLbl}>Commitment amount ($)</label>
-              <input style={S.fInp} type="number" placeholder="2500000" value={promoDetails.commitment_amount} onChange={setP('commitment_amount')} />
-            </div>
-            <div style={{ ...S.fGrp, ...S.fFull }}>
-              <label style={S.fLbl}>Accreditation status</label>
-              <select style={S.fInp} value={promoDetails.accreditation_status} onChange={setP('accreditation_status')}>
-                <option value="accredited_investor">Accredited Investor</option>
-                <option value="qualified_purchaser">Qualified Purchaser</option>
-                <option value="qualified_client">Qualified Client</option>
-              </select>
-            </div>
-            <div style={{ ...S.fGrp, ...S.fFull }}>
-              <label style={S.fLbl}>Notes</label>
-              <textarea style={S.fTa} value={promoDetails.notes} onChange={setP('notes')} placeholder="KYC notes, wire details reference, any relevant context…" />
-            </div>
-          </div>
-          <div style={S.mFt}>
-            <button style={S.btn} onClick={onClose}>Cancel</button>
-            <button style={{ ...S.btnP, background: '#05081C', borderColor: '#05081C' }}
-              onClick={() => onPromotionRequest(modal.contact, promoDetails)}>
-              <i className="ti ti-lock" /> Submit for approval
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (modal.type === 'detail') {
     const c = modal.contact;
     const b = badgeFor(c.last_contact_date);
@@ -1381,7 +1366,12 @@ function ContactModal({ modal, profile, onClose, onSave, onDelete, onMoveStage, 
             </button>
           </div>
 
-          <div style={S.mFt}><button style={S.btn} onClick={onClose}>Close</button></div>
+          <div style={S.mFt}>
+            {c.contact_type === 'investor' && (
+              <button style={S.btnP} onClick={() => onStartSubscription(c)}><i className="ti ti-checklist" /> Start subscription</button>
+            )}
+            <button style={S.btn} onClick={onClose}>Close</button>
+          </div>
         </div>
       </div>
     );
