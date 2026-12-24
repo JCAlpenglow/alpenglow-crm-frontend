@@ -36,7 +36,8 @@ const label = (list, id) => (list.find(x => x.id === id) || {}).lb || '';
 const safeLink = (u) => /^https:\/\//i.test(u || '') ? u : null;
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
-export default function Subscriptions({ openId, onOpen, contacts, onStart, showToast }) {
+export default function Subscriptions({ openId, onOpen, contacts, onStart, onNewInvestor, showToast }) {
+  const [adding, setAdding] = useState(false);
   const [subs, setSubs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -56,7 +57,7 @@ export default function Subscriptions({ openId, onOpen, contacts, onStart, showT
     }
   }, []);
 
-  useEffect(() => { if (!openId) load(); }, [openId, load]);
+  useEffect(() => { if (openId) setAdding(false); else load(); }, [openId, load]);
 
   if (openId) return <SubscriptionDetail key={openId} id={openId} onBack={() => onOpen(null)} showToast={showToast} />;
 
@@ -83,8 +84,11 @@ export default function Subscriptions({ openId, onOpen, contacts, onStart, showT
           </select>
           <button style={{ ...btnP, opacity: pickContact ? 1 : 0.5 }} disabled={!pickContact}
             onClick={() => { const c = contacts.find(x => x.id === pickContact); setPickContact(''); onStart(c); }}>Start subscription</button>
+          <button style={btn} aria-expanded={adding} onClick={() => setAdding(v => !v)}>New investor</button>
         </div>
       </div>
+
+      {adding && <NewInvestor onCreate={onNewInvestor} onStart={onStart} onClose={() => setAdding(false)} />}
 
       <div style={{ display: 'flex', marginBottom: 12, flexWrap: 'wrap' }} role="group" aria-label="Show">
         {[['open', 'Open'], ['closed', 'Closed'], ['archive', 'Archive']].map(([k, t]) => (
@@ -95,7 +99,7 @@ export default function Subscriptions({ openId, onOpen, contacts, onStart, showT
       <div style={{ ...card, padding: 0, overflowX: 'auto' }}>
         {loading ? <div style={{ padding: 24, color: C.inkMuted, fontSize: 13 }}>Loading subscriptions…</div>
           : failed ? <div style={{ padding: 24, fontSize: 13 }}>Couldn’t load subscriptions. <button style={link} onClick={load}>Try again</button></div>
-          : rows.length === 0 ? <div style={{ padding: 24, color: C.inkMuted, fontSize: 13 }}>{tab === 'open' ? 'No open subscriptions. Choose a contact above to start one.' : 'Nothing here yet.'}</div>
+          : rows.length === 0 ? <div style={{ padding: 24, color: C.inkMuted, fontSize: 13 }}>{tab === 'open' ? 'No open subscriptions. Choose a contact above, or add a new investor.' : 'Nothing here yet.'}</div>
           : (
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
               <thead><tr>{['Investor', 'Type', 'Class', 'Amount', 'Subscription date', 'Documents due', 'Progress'].map(t => <th key={t} style={th}>{t}</th>)}</tr></thead>
@@ -121,6 +125,43 @@ export default function Subscriptions({ openId, onOpen, contacts, onStart, showT
           )}
       </div>
     </div>
+  );
+}
+
+// Starts a subscription for someone who isn't a contact yet.
+function NewInvestor({ onCreate, onStart, onClose }) {
+  const [f, setF] = useState({ name: '', email: '', phone: '' });
+  const [matches, setMatches] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => { setF(p => ({ ...p, [k]: e.target.value })); setMatches([]); };
+  const run = async (work) => { setBusy(true); try { return await work(); } finally { setBusy(false); } };
+  const submit = (createAnyway) => run(async () => setMatches(await onCreate(f, createAnyway) || []));
+
+  return (
+    <form style={card} onSubmit={e => { e.preventDefault(); if (f.name.trim() && !busy) submit(false); }}>
+      <h2 style={h2}>New investor</h2>
+      <div style={grid}>
+        <label><span style={lbl}>Full name</span><input style={inp} autoFocus required value={f.name} onChange={set('name')} /></label>
+        <label><span style={lbl}>Email (optional)</span><input style={inp} type="email" value={f.email} onChange={set('email')} /></label>
+        <label><span style={lbl}>Phone (optional)</span><input style={inp} type="tel" value={f.phone} onChange={set('phone')} /></label>
+      </div>
+      {matches.length > 0 && (
+        <div role="alert" style={{ borderLeft: `3px solid ${C.flame}`, background: C.surfaceAlt, padding: '10px 14px', marginTop: 14 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>This may already be a contact</div>
+          {matches.map(c => (
+            <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '4px 0', fontSize: 13 }}>
+              <span>{[c.full_name, c.firm, c.email].filter(Boolean).join(', ')}</span>
+              <button type="button" style={btn} disabled={busy} onClick={() => run(() => onStart(c))}>Use this contact</button>
+            </div>
+          ))}
+          <button type="button" style={link} disabled={busy} onClick={() => submit(true)}>Different person: add as a new contact</button>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+        <button type="submit" style={{ ...btnP, opacity: f.name.trim() && !busy ? 1 : 0.5 }} disabled={!f.name.trim() || busy}>{busy ? 'Working…' : 'Add and start subscription'}</button>
+        <button type="button" style={btn} onClick={onClose}>Cancel</button>
+      </div>
+    </form>
   );
 }
 
