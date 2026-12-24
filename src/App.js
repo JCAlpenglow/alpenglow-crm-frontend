@@ -553,6 +553,37 @@ export default function App() {
     }
   };
 
+  // Adds a brand-new investor as a contact, then starts their subscription.
+  // Returns possible duplicates instead when the name or email is already on file.
+  const handleNewInvestor = async ({ name, email, phone }, createAnyway) => {
+    const clean = (v) => (v || '').toLowerCase().replace(/[^a-z0-9@]+/g, ' ').trim();
+    try {
+      if (!createAnyway) {
+        const all = await getContacts() || [];
+        setContacts(all);
+        const mail = (email || '').trim().toLowerCase();
+        const matches = all.filter(c =>
+          clean(c.full_name) === clean(name) || (mail && (c.email || '').trim().toLowerCase() === mail));
+        if (matches.length) return matches;
+      }
+      const created = await createContact({
+        full_name: name.trim(),
+        email: (email || '').trim(),
+        phone: (phone || '').trim(),
+        management_co: 'Alpenglow Capital',
+        contact_type: 'investor',
+        stage: 'prospect',
+        last_contact_date: new Date().toLocaleDateString('en-CA'),
+      }, user.id);
+      setContacts(prev => [created, ...prev]);
+      await handleStartSubscription(created);
+    } catch (e) {
+      console.error(e);
+      showToast('Couldn’t add the investor. Try again.');
+    }
+    return [];
+  };
+
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Remove ${name}?`)) return;
     try {
@@ -745,6 +776,7 @@ export default function App() {
             onOpen={(id) => { setOpenSubscription(id); window.scrollTo(0, 0); }}
             contacts={contacts}
             onStart={handleStartSubscription}
+            onNewInvestor={handleNewInvestor}
             showToast={showToast}
           />
         )}
